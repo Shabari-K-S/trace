@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 
 	"trace/internal/core"
 )
@@ -95,9 +94,8 @@ func deleteBranch(name string) error {
 		return fmt.Errorf("branch '%s' not found", name)
 	}
 
-	// Delete branch file
-	branchPath := core.HeadsDir + "/" + name
-	if err := os.Remove(branchPath); err != nil {
+	// Delete branch
+	if err := core.DeleteBranch(name); err != nil {
 		return fmt.Errorf("delete branch: %w", err)
 	}
 

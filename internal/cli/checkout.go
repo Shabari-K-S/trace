@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 
 	"trace/internal/core"
 	"trace/internal/store"
@@ -49,7 +48,7 @@ func Checkout(ref string) error {
 	}
 
 	// Set HEAD directly to commit (detached)
-	if err := os.WriteFile(core.HeadFile, []byte(hash+"\n"), 0644); err != nil {
+	if err := core.SetHEADDetached(hash); err != nil {
 		return fmt.Errorf("set HEAD: %w", err)
 	}
 

@@ -111,11 +111,18 @@ func Restore(opts RestoreOptions) error {
 		return nil
 	}
 
+	root, err := core.FindProjectRoot()
+	if err != nil {
+		root = "."
+	}
+
 	fmt.Printf("🔄 Restoring from commit %s\n", commit.ShortHash())
 	fmt.Printf("   Message: %s\n\n", commit.Message)
 
 	restored := 0
 	for path, hash := range filesToRestore {
+		targetPath := filepath.Join(root, filepath.FromSlash(path))
+
 		// Load blob content
 		content, err := store.LoadBlob(hash)
 		if err != nil {
@@ -125,16 +132,16 @@ func Restore(opts RestoreOptions) error {
 
 		// Create backup if file exists and backup is enabled
 		if createBackup {
-			if _, err := os.Stat(path); err == nil {
-				backupPath := fmt.Sprintf("%s.backup.%d", path, time.Now().Unix())
-				if err := copyFile(path, backupPath); err == nil {
+			if _, err := os.Stat(targetPath); err == nil {
+				backupPath := fmt.Sprintf("%s.backup.%d", targetPath, time.Now().Unix())
+				if err := copyFile(targetPath, backupPath); err == nil {
 					fmt.Printf("   📦 Backup: %s\n", backupPath)
 				}
 			}
 		}
 
 		// Ensure directory exists
-		dir := filepath.Dir(path)
+		dir := filepath.Dir(targetPath)
 		if dir != "." {
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				fmt.Printf("❌ Failed to create directory %s: %v\n", dir, err)
@@ -143,7 +150,7 @@ func Restore(opts RestoreOptions) error {
 		}
 
 		// Write restored content
-		if err := os.WriteFile(path, content, 0644); err != nil {
+		if err := os.WriteFile(targetPath, content, 0644); err != nil {
 			fmt.Printf("❌ Failed to restore %s: %v\n", path, err)
 			continue
 		}

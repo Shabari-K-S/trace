@@ -23,6 +23,9 @@ func TestShouldIgnore(t *testing.T) {
 secret.txt
 *.log
 temp/
+**/*.bak
+dist/**
+src/**/local.env
 `
 	os.WriteFile(filepath.Join(rootDir, ".traceignore"), []byte(ignoreContent), 0644)
 
@@ -36,9 +39,18 @@ temp/
 	}{
 		{"secret.txt", true},
 		{"app.log", true},
-		{"temp/cache.tmp", true}, // Glob matching logic depends on implementation
+		{"logs/app.log", true},
+		{"temp/cache.tmp", true},
+		{"temp/sub/cache.tmp", true},
 		{"main.go", false},
 		{"temp", true},
+		{"a/b/c/file.bak", true},
+		{"file.bak", true},
+		{"dist/bundle.js", true},
+		{"dist/assets/app.css", true},
+		{"src/api/local.env", true},
+		{"src/local.env", true},
+		{"src/api/.env", false},
 	}
 
 	// Note: The current glob implementation in `ignore.go` uses `filepath.Match`.

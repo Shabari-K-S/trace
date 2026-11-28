@@ -17,32 +17,43 @@ Usage: trace <command> [options]
 
 Commands:
   init                Initialize trace repository in current directory
-  track <file>...     Add files to tracking list
+  track <path>...     Add files or directories to tracking list
   snap <message>      Create a snapshot with the given message
   log [-n <count>]    Show commit history
   status              Show current environment drift from HEAD
   kill <port|pid>     Kill a process by Port or PID
   watch               Monitor for changes in real-time
-  diff [commit]       Compare working environment with a commit
+  diff [ref | a b]    Compare working environment or two commits (supports HEAD~1, a..b)
   restore [options]   Restore tracked files to a previous state
   checkout <ref>      Switch to a branch or commit
   branch [name]       List, create, or delete branches
+  export [options]    Export secret-free env schema & file hash manifest
+  verify [manifest]   Verify local environment against a shared manifest
 
 Restore Options:
   --commit <hash>     Restore from specific commit (default: HEAD)
   --no-backup         Don't create backup files before restoring
   <file>...           Restore only specific files
 
+Export Options:
+  -o, --output <path> Output file path (default: trace.manifest.json, '-' for stdout)
+  --commit <ref>      Export from specific commit (default: HEAD)
+  --working           Export from current working environment
+
 Examples:
   trace init
+  trace track .env config/
   trace snap "initial environment setup"
   trace log -n 5
   trace status
   trace diff HEAD~1
+  trace diff HEAD~1 HEAD
   trace restore
   trace restore --commit abc123 .env
   trace branch staging
   trace checkout main
+  trace export -o trace.manifest.json
+  trace verify trace.manifest.json
 
 Version: %s
 `
@@ -104,11 +115,17 @@ func main() {
 		}
 
 	case "diff":
-		target := ""
-		if len(args) > 0 {
-			target = args[0]
+		switch {
+		case len(args) >= 2:
+			err = cli.DiffCommits(args[0], args[1])
+		case len(args) == 1 && strings.Contains(args[0], ".."):
+			parts := strings.SplitN(args[0], "..", 2)
+			err = cli.DiffCommits(parts[0], parts[1])
+		case len(args) == 1:
+			err = cli.Diff(args[0])
+		default:
+			err = cli.Diff("")
 		}
-		err = cli.Diff(target)
 
 	case "restore":
 		opts := cli.RestoreOptions{}
@@ -147,6 +164,33 @@ func main() {
 			}
 		}
 		err = cli.Branch(name, delete)
+
+	case "export":
+		opts := cli.ExportOptions{}
+		for i := 0; i < len(args); i++ {
+			switch args[i] {
+			case "-o", "--output":
+				if i+1 < len(args) {
+					opts.Output = args[i+1]
+					i++
+				}
+			case "--commit":
+				if i+1 < len(args) {
+					opts.CommitRef = args[i+1]
+					i++
+				}
+			case "--working":
+				opts.Working = true
+			}
+		}
+		err = cli.ExportManifest(opts)
+
+	case "verify":
+		manifestPath := ""
+		if len(args) > 0 {
+			manifestPath = args[0]
+		}
+		err = cli.VerifyManifest(manifestPath)
 
 	case "help", "--help", "-h":
 		fmt.Printf(helpText, version)

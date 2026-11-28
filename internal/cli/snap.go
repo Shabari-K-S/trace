@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,8 +19,8 @@ func Snap(message string) error {
 		return fmt.Errorf("commit message required: trace snap \"your message\"")
 	}
 
-	// Collect current state
-	snapshot, err := collectSnapshot()
+	// Collect current state and persist blobs
+	snapshot, err := collectSnapshotWithOptions(true)
 	if err != nil {
 		return fmt.Errorf("collect snapshot: %w", err)
 	}
@@ -56,11 +57,21 @@ func Snap(message string) error {
 	return nil
 }
 
-// collectSnapshot captures the current environment state.
+// collectSnapshot captures the current environment state without writing blobs.
 func collectSnapshot() (core.Snapshot, error) {
+	return collectSnapshotWithOptions(false)
+}
+
+// collectSnapshotWithOptions captures the current environment state across tracked files and directories.
+func collectSnapshotWithOptions(saveBlobs bool) (core.Snapshot, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return core.Snapshot{}, err
+	}
+
+	root, err := core.FindProjectRoot()
+	if err != nil {
+		root = "."
 	}
 
 	snapshot := core.Snapshot{
@@ -68,42 +79,96 @@ func collectSnapshot() (core.Snapshot, error) {
 		Files:   make(map[string]string),
 	}
 
-	for _, file := range cfg.TrackedFiles {
-		path := filepath.Clean(file)
+	for _, entry := range cfg.TrackedFiles {
+		relEntry := filepath.Clean(entry)
+		fullPath := filepath.Join(root, relEntry)
 
-		ignored, _ := core.ShouldIgnore(path)
+		info, err := os.Stat(fullPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue // Skip missing files/directories
+			}
+			return core.Snapshot{}, fmt.Errorf("stat %s: %w", relEntry, err)
+		}
+
+		if info.IsDir() {
+			err := filepath.WalkDir(fullPath, func(p string, d fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return walkErr
+				}
+				rel, err := filepath.Rel(root, p)
+				if err != nil {
+					return err
+				}
+				relSlash := filepath.ToSlash(rel)
+
+				// Never walk into .trace or .git metadata directories
+				if d.IsDir() && (d.Name() == ".trace" || d.Name() == ".git") {
+					return filepath.SkipDir
+				}
+
+				ignored, _ := core.ShouldIgnore(p)
+				if ignored {
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+
+				if d.IsDir() {
+					return nil
+				}
+
+				return captureFile(&snapshot, p, relSlash, saveBlobs)
+			})
+			if err != nil {
+				return core.Snapshot{}, fmt.Errorf("walk %s: %w", relEntry, err)
+			}
+			continue
+		}
+
+		ignored, _ := core.ShouldIgnore(fullPath)
 		if ignored {
 			continue
 		}
 
-		// Read file content
-		content, err := os.ReadFile(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue // Skip missing files
-			}
-			return core.Snapshot{}, fmt.Errorf("read %s: %w", path, err)
-		}
-
-		// Store blob for restore capability
-		hash, err := store.SaveBlob(content)
-		if err != nil {
-			return core.Snapshot{}, fmt.Errorf("save blob for %s: %w", path, err)
-		}
-
-		snapshot.Files[path] = hash
-
-		// If it's a .env file, also capture keys
-		if strings.HasSuffix(path, ".env") || strings.Contains(path, ".env.") {
-			keys := parseEnvKeys(content)
-			for key, value := range keys {
-				// Store hash of value, not the value itself
-				snapshot.EnvKeys[key] = core.HashString(value)
-			}
+		if err := captureFile(&snapshot, fullPath, filepath.ToSlash(relEntry), saveBlobs); err != nil {
+			return core.Snapshot{}, err
 		}
 	}
 
 	return snapshot, nil
+}
+
+func captureFile(snapshot *core.Snapshot, diskPath, keyPath string, saveBlobs bool) error {
+	content, err := os.ReadFile(diskPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", keyPath, err)
+	}
+
+	var hash string
+	if saveBlobs {
+		hash, err = store.SaveBlob(content)
+		if err != nil {
+			return fmt.Errorf("save blob for %s: %w", keyPath, err)
+		}
+	} else {
+		hash = core.HashContent(content)
+	}
+
+	snapshot.Files[keyPath] = hash
+
+	if strings.HasSuffix(keyPath, ".env") || strings.Contains(keyPath, ".env.") {
+		keys := parseEnvKeys(content)
+		for key, value := range keys {
+			snapshot.EnvKeys[key] = core.HashString(value)
+		}
+	}
+
+	return nil
 }
 
 // parseEnvKeys extracts key-value pairs from .env file content.

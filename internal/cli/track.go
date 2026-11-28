@@ -7,15 +7,26 @@ import (
 	"trace/internal/core"
 )
 
-// Track adds files to the tracking list in .trace/config.json.
+// Track adds files or directories to the tracking list in .trace/config.json.
 func Track(files []string) error {
 	if len(files) == 0 {
-		return fmt.Errorf("usage: trace track <file>...")
+		return fmt.Errorf("usage: trace track <file|dir>...")
 	}
 
-	fmt.Println("Tracking new files:")
+	root, err := core.FindProjectRoot()
+	if err != nil {
+		root = "."
+	}
+
+	fmt.Println("Tracking new paths:")
 	for _, file := range files {
 		clean := filepath.Clean(file)
+		absTarget, err := filepath.Abs(clean)
+		if err == nil {
+			if rel, relErr := filepath.Rel(root, absTarget); relErr == nil && rel != "" && rel != "." && !filepath.IsAbs(rel) {
+				clean = filepath.ToSlash(rel)
+			}
+		}
 
 		ignored, _ := core.ShouldIgnore(clean)
 		if ignored {
@@ -23,8 +34,7 @@ func Track(files []string) error {
 			continue
 		}
 
-		err := config.AddTrackedFile(clean)
-		if err != nil {
+		if err := config.AddTrackedFile(clean); err != nil {
 			return fmt.Errorf("track %s: %w", file, err)
 		}
 		fmt.Printf("  + %s\n", clean)

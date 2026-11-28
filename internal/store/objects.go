@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"trace/internal/core"
 )
@@ -18,7 +20,15 @@ const (
 	LogsDir    = ".trace/logs"
 )
 
-// Init creates the .trace directory structure.
+func commitsDir() string {
+	return filepath.Join(core.GetTraceDir(), "objects", "commits")
+}
+
+func blobsDir() string {
+	return filepath.Join(core.GetTraceDir(), "objects", "blobs")
+}
+
+// Init creates the .trace directory structure in the current directory.
 func Init() error {
 	dirs := []string{
 		TraceDir,
@@ -43,7 +53,7 @@ func SaveCommit(c *core.Commit) error {
 		return fmt.Errorf("marshal commit: %w", err)
 	}
 
-	path := filepath.Join(CommitsDir, c.Hash+".json")
+	path := filepath.Join(commitsDir(), c.Hash+".json")
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		return fmt.Errorf("write commit: %w", err)
 	}
@@ -53,7 +63,7 @@ func SaveCommit(c *core.Commit) error {
 
 // LoadCommit reads a commit by its hash.
 func LoadCommit(hash string) (*core.Commit, error) {
-	path := filepath.Join(CommitsDir, hash+".json")
+	path := filepath.Join(commitsDir(), hash+".json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read commit %s: %w", core.ShortHash(hash), err)
@@ -70,7 +80,7 @@ func LoadCommit(hash string) (*core.Commit, error) {
 // SaveBlob stores file content and returns its hash.
 func SaveBlob(content []byte) (string, error) {
 	hash := core.HashContent(content)
-	path := filepath.Join(BlobsDir, hash)
+	path := filepath.Join(blobsDir(), hash)
 
 	// Skip if blob already exists (content-addressable)
 	if _, err := os.Stat(path); err == nil {
@@ -86,7 +96,7 @@ func SaveBlob(content []byte) (string, error) {
 
 // LoadBlob reads blob content by its hash.
 func LoadBlob(hash string) ([]byte, error) {
-	path := filepath.Join(BlobsDir, hash)
+	path := filepath.Join(blobsDir(), hash)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read blob %s: %w", core.ShortHash(hash), err)
@@ -96,13 +106,71 @@ func LoadBlob(hash string) ([]byte, error) {
 
 // CommitExists checks if a commit with the given hash exists.
 func CommitExists(hash string) bool {
-	path := filepath.Join(CommitsDir, hash+".json")
+	path := filepath.Join(commitsDir(), hash+".json")
 	_, err := os.Stat(path)
 	return err == nil
 }
 
-// ResolveCommit resolves a partial hash or branch name to a full commit hash.
+// ResolveCommit resolves a commit ref, branch name, partial hash, or relative ref (e.g., HEAD~1, HEAD^).
 func ResolveCommit(ref string) (string, error) {
+	baseRef, steps, err := parseRelativeRef(ref)
+	if err != nil {
+		return "", err
+	}
+
+	hash, err := resolveBaseCommit(baseRef)
+	if err != nil {
+		return "", err
+	}
+
+	for i := 0; i < steps; i++ {
+		c, err := LoadCommit(hash)
+		if err != nil {
+			return "", fmt.Errorf("resolve %s: %w", ref, err)
+		}
+		if c.Parent == "" {
+			return "", fmt.Errorf("cannot resolve %s: commit history does not go back %d step(s)", ref, steps)
+		}
+		hash = c.Parent
+	}
+
+	return hash, nil
+}
+
+func parseRelativeRef(ref string) (string, int, error) {
+	if idx := strings.Index(ref, "~"); idx != -1 {
+		base := ref[:idx]
+		suffix := ref[idx+1:]
+		if base == "" {
+			return "", 0, fmt.Errorf("invalid commit reference: %s", ref)
+		}
+		if suffix == "" {
+			return base, 1, nil
+		}
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n < 0 {
+			return "", 0, fmt.Errorf("invalid relative offset in %s", ref)
+		}
+		return base, n, nil
+	}
+
+	if strings.HasSuffix(ref, "^") {
+		steps := 0
+		base := ref
+		for strings.HasSuffix(base, "^") {
+			base = strings.TrimSuffix(base, "^")
+			steps++
+		}
+		if base == "" {
+			return "", 0, fmt.Errorf("invalid commit reference: %s", ref)
+		}
+		return base, steps, nil
+	}
+
+	return ref, 0, nil
+}
+
+func resolveBaseCommit(ref string) (string, error) {
 	// Try as exact commit hash first
 	if CommitExists(ref) {
 		return ref, nil
@@ -116,11 +184,18 @@ func ResolveCommit(ref string) (string, error) {
 
 	// Try as HEAD
 	if ref == "HEAD" {
-		return core.GetHEAD()
+		head, err := core.GetHEAD()
+		if err != nil {
+			return "", err
+		}
+		if head == "" {
+			return "", fmt.Errorf("HEAD has no commits yet")
+		}
+		return head, nil
 	}
 
 	// Try as partial hash
-	entries, err := os.ReadDir(CommitsDir)
+	entries, err := os.ReadDir(commitsDir())
 	if err != nil {
 		return "", fmt.Errorf("read commits: %w", err)
 	}
@@ -128,7 +203,10 @@ func ResolveCommit(ref string) (string, error) {
 	var matches []string
 	for _, e := range entries {
 		name := e.Name()
-		hash := name[:len(name)-5] // Remove .json
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		hash := strings.TrimSuffix(name, ".json")
 		if len(ref) >= 4 && len(hash) >= len(ref) && hash[:len(ref)] == ref {
 			matches = append(matches, hash)
 		}

@@ -96,8 +96,11 @@ func GetStatus() (diff.EnvDiff, diff.FileDiff, []monitor.ProcessInfo, error) {
 	envDiff, fileDiff := diff.CompareSnapshots(&headCommit.Snapshot, &current)
 
 	// Phase 2: Process Detection
-	cwd, _ := os.Getwd()
-	procs, err := monitor.GetProjectProcesses(cwd)
+	root, err := core.FindProjectRoot()
+	if err != nil {
+		root, _ = os.Getwd()
+	}
+	procs, err := monitor.GetProjectProcesses(root)
 	if err != nil {
 		// Log error but don't fail?
 		// For GetStatus, getting processes is part of the status.
