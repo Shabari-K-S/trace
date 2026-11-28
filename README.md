@@ -157,4 +157,4 @@ Additionally, users can define optional `.traceignore` files and shell command h
 
 - **Go Version**: `1.25.5` or higher (from `go.mod`).
 - **Supported Platforms**: Linux, macOS, and Windows (note: optional restore hooks invoke `sh -c`).
-- **License**: No `LICENSE` file is currently present in the repository.
+- **License**: [MIT](LICENSE)
